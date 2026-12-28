@@ -14,7 +14,7 @@
  */
 (function () {
 'use strict';
-const CASCARA = '1.1 · 28/12/2026';
+const CASCARA = '1.2 · 28/12/2026';
 const W = window, D = document;
 const T = Object.assign({ puente: 40000, leer: 60000, cola: 120000, version: 30000, interfaz: 180000, directo: 330000 }, W.__TIEMPOS_PRUEBA__ || {});
 const URL_SEDE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[\w.-]+|macros)\/(?:u\/\d+\/)?s\/[\w-]+\/exec$/;
@@ -50,6 +50,7 @@ function almacenIDB() {
     poner: it => hacer('salida', 'readwrite', s => s.put(it)),
     quitar: id => hacer('salida', 'readwrite', s => s.delete(id)),
     vaciar: () => hacer('kv', 'readwrite', s => s.clear()).then(() => hacer('salida', 'readwrite', s => s.clear())),
+    claves: () => hacer('kv', 'readonly', s => s.getAllKeys()),
   };
 }
 function almacenMemoria() {
@@ -59,6 +60,7 @@ function almacenMemoria() {
     salida: () => Promise.resolve(Array.from(sal.values()).map(copia).sort((a, b) => a.n - b.n)),
     poner: it => { sal.set(it.id, copia(it)); return Promise.resolve(); }, quitar: id => { sal.delete(id); return Promise.resolve(); },
     vaciar: () => { kv.clear(); sal.clear(); return Promise.resolve(); },
+    claves: () => Promise.resolve(Array.from(kv.keys())),
   };
 }
 const A = W.__ALMACEN_PRUEBA__ || (W.indexedDB ? almacenIDB() : almacenMemoria());
@@ -320,8 +322,17 @@ function meter(nodos, destino) {
     } else destino.appendChild(D.importNode(n, true));
   });
 }
+/** Lo leído de lo que la Sede ya no deja guardar en el aparato (lo dice su lista de lecturas) se borra del móvil. */
+function limpiarLecturas() {
+  if (!A.claves) return Promise.resolve(0);
+  return A.claves().then(ks => Promise.all((ks || []).map(k => {
+    const m = /^l\|([^|]*)\|/.exec(String(k));
+    return m && !LECTURAS.has(m[1]) ? A.del(k).then(() => 1, () => 0) : 0;
+  }))).then(l => l.reduce((a, b) => a + b, 0)).catch(() => 0);
+}
 function montar(b) {
   LECTURAS = new Set(b.lecturas || []); COLA = new Set(b.cola || []);
+  limpiarLecturas();
   const q = new URLSearchParams(location.search);
   const inicio = { seccion: q.get('s') || 'mesa', pagina: q.get('p') || '', ymd: '', version: b.etiqueta || '', diaEmpieza: b.diaEmpieza || '06:30', datos: null };
   const html = String(b.html).replace('__INICIO_APP__', JSON.stringify(inicio).replace(/</g, '\\u003c'));
@@ -531,7 +542,7 @@ W.SEDE_APP = {
   instalar: instalar,
   _sinRed(v) { FORZAR_SIN_RED = !!v; pintarPildora(); if (!v) sincronizar(); },   // para probarla sin quitar la red
 };
-if (W.__PRUEBA_APP__) W.__APP_INTERNA__ = { arrancar, leer, encolar, sincronizar, enviar, sedeDelEnlace, montar, llamarServidor, peticion, tirarPuente,
+if (W.__PRUEBA_APP__) W.__APP_INTERNA__ = { arrancar, leer, encolar, sincronizar, enviar, sedeDelEnlace, montar, llamarServidor, peticion, tirarPuente, limpiarLecturas,
   estado: () => ({ CFG, PENDIENTES, COPIA, SIN_SESION, VERSION_NUEVA, LECTURAS, COLA, PUENTE }), poner: o => { if ('CFG' in o) CFG = o.CFG; if ('LECTURAS' in o) LECTURAS = new Set(o.LECTURAS); if ('COLA' in o) COLA = new Set(o.COLA); } };
 else arrancar();
 })();
