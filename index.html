@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#3B4149">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Santa Sede</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="iconos/icono-32.png">
+  <link rel="apple-touch-icon" href="iconos/icono-180.png">
+  <style id="cascara-estilo">
+    html, body { margin: 0; height: 100%; background: #1C2026; color: #E9E1C6; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+    #cascara { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+      padding: calc(28px + env(safe-area-inset-top)) 26px calc(28px + env(safe-area-inset-bottom)); text-align: center;
+      background: radial-gradient(120% 80% at 50% 20%, #3B4149 0%, #232830 55%, #16191E 100%); font: 17px/1.5 Georgia, 'Times New Roman', serif; }
+    #cascara img.rosa { width: 118px; height: 118px; border-radius: 26px; box-shadow: 0 10px 30px rgba(0,0,0,.45); animation: girar 9s linear infinite; }
+    #cascara.quieta img.rosa { animation: none; }
+    @keyframes girar { to { transform: rotate(360deg); } }
+    #cascara h1 { margin: 0; font: 600 25px/1.2 Georgia, serif; letter-spacing: .18em; text-transform: uppercase; color: #E7D5A0; }
+    #cascara .estado { max-width: 30em; color: #CDBF98; font-style: italic; min-height: 1.5em; }
+    #cascara .texto { max-width: 30em; color: #E9E1C6; }
+    #cascara .texto ol { text-align: left; margin: 10px auto 0; padding-left: 1.3em; max-width: 26em; }
+    #cascara .texto li { margin: 6px 0; }
+    #cascara button { appearance: none; border: 1px solid #E7D5A0; background: #B8924A; color: #16191E; border-radius: 999px; padding: 11px 22px;
+      font: 600 14px/1 Georgia, serif; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+    #cascara button.sec { background: transparent; color: #E7D5A0; }
+    #cascara .botones { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    #cascara .pie { font-size: 13px; color: #9C9378; }
+  </style>
+</head>
+<body>
+  <div id="cascara">
+    <img class="rosa" src="iconos/icono-192.png" alt="">
+    <h1>Santa Sede</h1>
+    <div class="estado" id="cascara-estado">Abriendo…</div>
+    <div class="texto" id="cascara-texto"></div>
+    <div class="botones" id="cascara-botones"></div>
+  </div>
+  <noscript>La Santa Sede necesita JavaScript.</noscript>
+  <script src="app.js"></script>
+</body>
+</html>
