@@ -1,20 +1,24 @@
 /* ⚜ Santa Sede · la aplicación del móvil (la cáscara).
  *
- * Aquí no hay datos ni llaves. Al emparejar el móvil (Ajustes › La aplicación del móvil, en la Sede), un enlace le da la dirección de la
- * puerta y su llave, que se guardan solo en este aparato. Desde entonces:
+ * Aquí no hay datos ni llaves. La Sede (Ajustes › «La aplicación del móvil» › «Abrir la aplicación») abre esta aplicación con un enlace
+ * que solo dice dónde está la Sede; eso se guarda en este aparato. Desde entonces:
+ *  · La aplicación habla con la Sede por un puente: una página mínima de la propia Sede, escondida aquí dentro, que carga con tu sesión
+ *    de Google de Chrome (sin ella no abre nada) y solo atiende a esta aplicación.
  *  · La interfaz es la de la propia Sede: se trae entera y se guarda; al abrir, sale al momento la guardada y, si en la Sede hay versión
  *    nueva, se trae por detrás y se avisa. Cada cambio de la Sede llega así al móvil sin reinstalar nada.
- *  · La Sede habla con su servidor por google.script.run; aquí esa llamada se hace por la puerta. Lo que se lee se guarda, para enseñarlo
- *    sin conexión. Lo que se escribe pasa por una bandeja de salida guardada en el móvil: sin red, se queda ahí y se manda en orden al
- *    volver; cada cosa lleva su número, y la Sede no repite lo que ya hizo si le llega dos veces.
+ *  · La Sede habla con su servidor por google.script.run; aquí esa llamada va por el puente. Lo que se lee se guarda, para enseñarlo sin
+ *    conexión. Lo que se escribe pasa por una bandeja de salida guardada en el móvil: sin red, se queda ahí y se manda en orden al volver;
+ *    cada cosa lleva su número, y la Sede no repite lo que ya hizo si le llega dos veces.
  *  · Lo demás es de aplicación: atrás va por las secciones y cierra lo que esté abierto, los enlaces de fuera se abren en Chrome, la barra
  *    del sistema toma el color de la plantilla y un aviso pequeño dice si no hay conexión o queda algo por mandar.
  */
 (function () {
 'use strict';
-const CASCARA = '1.0 · 28/12/2026';
+const CASCARA = '1.1 · 28/12/2026';
 const W = window, D = document;
-const TIEMPO_MAX = 90000;   // lo que no contesta en noventa segundos se da por perdido (se reintenta: la Sede no lo repite)
+const T = Object.assign({ puente: 40000, leer: 60000, cola: 120000, version: 30000, interfaz: 180000, directo: 330000 }, W.__TIEMPOS_PRUEBA__ || {});
+const URL_SEDE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[\w.-]+|macros)\/(?:u\/\d+\/)?s\/[\w-]+\/exec$/;
+const ORIGEN_PUENTE = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/;   // donde Google pone el código de la Sede, dentro de su página
 
 /* ───────── El almacén del móvil (IndexedDB) ───────── */
 function almacenIDB() {
@@ -45,6 +49,7 @@ function almacenIDB() {
     salida: () => hacer('salida', 'readonly', s => s.getAll()).then(l => (l || []).sort((a, b) => a.n - b.n)),
     poner: it => hacer('salida', 'readwrite', s => s.put(it)),
     quitar: id => hacer('salida', 'readwrite', s => s.delete(id)),
+    vaciar: () => hacer('kv', 'readwrite', s => s.clear()).then(() => hacer('salida', 'readwrite', s => s.clear())),
   };
 }
 function almacenMemoria() {
@@ -53,14 +58,15 @@ function almacenMemoria() {
     get: k => Promise.resolve(copia(kv.get(k))), set: (k, v) => { kv.set(k, copia(v)); return Promise.resolve(); }, del: k => { kv.delete(k); return Promise.resolve(); },
     salida: () => Promise.resolve(Array.from(sal.values()).map(copia).sort((a, b) => a.n - b.n)),
     poner: it => { sal.set(it.id, copia(it)); return Promise.resolve(); }, quitar: id => { sal.delete(id); return Promise.resolve(); },
+    vaciar: () => { kv.clear(); sal.clear(); return Promise.resolve(); },
   };
 }
 const A = W.__ALMACEN_PRUEBA__ || (W.indexedDB ? almacenIDB() : almacenMemoria());
 
 /* ───────── Estado ───────── */
-let CFG = null;                         // { u: la puerta, k: la llave, d: el id del aparato, n: su nombre }
+let CFG = null;                         // { u: la dirección /exec de la Sede }
 let LECTURAS = new Set(), COLA = new Set();
-let PENDIENTES = 0, ENVIANDO = false, HUBO_ESPERA = false, SIN_EMPAREJAR = false, VERSION_NUEVA = false, COPIA = 0, MONTADA = false;
+let PENDIENTES = 0, ENVIANDO = false, HUBO_ESPERA = false, SIN_SESION = false, VERSION_NUEVA = false, COPIA = 0, MONTADA = false;
 let PROMPT = null, FORZAR_SIN_RED = false, N = 0, T_SYNC = null, ESPERA_SYNC = 4000, OCULTA_DESDE = 0, ULTIMA_MIRADA = Date.now(), MANDANDO_DESDE = 0;
 const ESPERAN = {}, EN_VUELO = new Set();
 const conRed = () => !FORZAR_SIN_RED && navigator.onLine !== false;
@@ -72,46 +78,106 @@ function avisar(msg, mal) {
   if (MONTADA && W.SEDE && W.SEDE.tostada) { try { W.SEDE.tostada(msg, !!mal); return; } catch (e) { /* sigue */ } }
   const e = D.getElementById('cascara-estado'); if (e) e.textContent = msg;
 }
+const AYUDA_SESION = 'La aplicación entra en tu Sede con tu sesión de Google de Chrome. Si hay internet y aun así no llega: abre la Sede en Chrome con el botón de abajo y comprueba que entra sin pedirte nada (si te pide entrar en Google, entra) y vuelve. ' +
+  'Si en Chrome abre bien y aquí no, en los ajustes de Chrome ve a Configuración de sitios › Cookies de terceros y añade hmederos22.github.io a los sitios que pueden usarlas.';
+function abrirSede() { if (CFG) { try { W.open(CFG.u, '_blank', 'noopener'); } catch (e) { /* nada */ } } }
 
-/* ───────── El emparejamiento (del enlace que da la Sede) ───────── */
-function emparejamientoDelEnlace() {
-  const m = /[#&]emparejar=([A-Za-z0-9_\-]+={0,2})/.exec(location.hash || '');
+/* ───────── Dónde está la Sede (del enlace que da la Sede) ───────── */
+function sedeDelEnlace() {
+  const m = /[#&]sede=([A-Za-z0-9_\-]+={0,2})/.exec(location.hash || '');
   if (!m) return null;
   try {
     const b = m[1].replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/'), bin = atob(b + '==='.slice((b.length + 3) % 4));
-    const c = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0))));
-    if (c && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(c.u || '') && String(c.k || '').length >= 40) return { u: c.u, k: String(c.k), d: String(c.d || ''), n: String(c.n || '') };
+    const u = new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
+    if (URL_SEDE.test(u)) return { u: u };
   } catch (e) { /* enlace roto */ }
   return null;
 }
 
-/* ───────── La red: por la puerta ───────── */
+/* ───────── El puente con la Sede ───────── */
+let PUENTE = null;   // { fr: el marco escondido, w: la ventana de la Sede dentro de él, o: su origen, listo: promesa, malas: fallos seguidos }
+const RESP = {};     // lo que espera respuesta del puente: id → { ok, ko, t }
+function dentroDelPuente(w, fr) {
+  for (let i = 0; i < 6 && w; i++) {
+    if (w === fr.contentWindow) return true;
+    let p = null; try { p = w.parent; } catch (e) { return false; }
+    if (!p || p === w) return false;
+    w = p;
+  }
+  return false;
+}
+W.addEventListener('message', ev => {
+  const m = ev.data;
+  if (!m || m.sede !== 'puente' || !PUENTE || !ORIGEN_PUENTE.test(String(ev.origin || ''))) return;
+  if (m.listo) {
+    // El puente dice que está listo: solo vale si viene de dentro del marco que se abrió aquí
+    if (!PUENTE.w && PUENTE.fr && dentroDelPuente(ev.source, PUENTE.fr)) { PUENTE.w = ev.source; PUENTE.o = ev.origin; PUENTE.hecho(); }
+    return;
+  }
+  if (ev.source !== PUENTE.w || ev.origin !== PUENTE.o || !m.id) return;
+  const r = RESP[m.id]; if (!r) return;
+  delete RESP[m.id]; clearTimeout(r.t);
+  if (m.error != null) {
+    PUENTE.malas = (PUENTE.malas || 0) + 1;
+    const txt = String(m.error || 'sin motivo');
+    r.ko(fallo(/authoriz|autoriz/i.test(txt) ? 'La Sede pide permiso: ábrela una vez en Chrome' : 'Sin conexión con la Sede (' + txt.slice(0, 120) + ')', /authoriz|autoriz/i.test(txt) ? 'SESION' : 'RED'));
+    if (PUENTE.malas >= 2) tirarPuente();
+  } else { PUENTE.malas = 0; r.ok(String(m.texto == null ? '' : m.texto)); }
+});
+function tirarPuente() {
+  const P = PUENTE; PUENTE = null;
+  if (P && P.fr) { try { P.fr.remove(); } catch (e) { /* ya no está */ } }
+  Object.keys(RESP).forEach(id => { const r = RESP[id]; delete RESP[id]; clearTimeout(r.t); r.ko(fallo('Se cortó la conexión con la Sede', 'RED')); });
+}
+function puente() {
+  if (PUENTE && PUENTE.fr && PUENTE.fr.isConnected !== false) return PUENTE.listo;
+  if (PUENTE) tirarPuente();
+  const fr = D.createElement('iframe');
+  fr.setAttribute('title', 'Santa Sede · puente');
+  fr.setAttribute('aria-hidden', 'true');
+  fr.setAttribute('tabindex', '-1');
+  fr.style.cssText = 'position:fixed;left:-20px;top:-20px;width:2px;height:2px;border:0;opacity:0;pointer-events:none';
+  const P = PUENTE = { fr: fr, w: null, o: '', malas: 0 };
+  P.listo = new Promise((ok, ko) => {
+    const t = setTimeout(() => { if (PUENTE === P) tirarPuente(); ko(fallo('No llego a la Sede', 'SESION')); }, T.puente);
+    P.hecho = () => { clearTimeout(t); ok(P); };
+  });
+  P.listo.catch(() => {});
+  fr.src = CFG.u + '?puente=1';
+  (D.body || D.documentElement).appendChild(fr);
+  return P.listo;
+}
 async function descomprimir(b64) {
   const bin = atob(b64), bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
 }
-async function peticion(f, a, id) {
-  if (!CFG) throw fallo('Este móvil no está emparejado con la Sede', 'LLAVE');
+async function peticion(f, a, op, tiempo) {
+  if (!CFG) throw fallo('Esta aplicación aún no sabe dónde está tu Sede', 'CFG');
   if (!conRed()) throw fallo('Sin conexión', 'RED');
-  const ctl = W.AbortController ? new AbortController() : null, t = setTimeout(() => { if (ctl) ctl.abort(); }, TIEMPO_MAX);
-  let res;
-  try {
-    res = await fetch(CFG.u, { method: 'POST', body: JSON.stringify({ k: CFG.k, f: f, a: a || [], id: id || '', v: CASCARA }),
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, credentials: 'omit', redirect: 'follow', cache: 'no-store', signal: ctl ? ctl.signal : undefined });
-  } catch (e) { throw fallo('Sin conexión con la Sede', 'RED'); }
-  finally { clearTimeout(t); }
-  if (!res.ok) throw fallo('La Sede contestó ' + res.status, 'RED');
+  let P;
+  try { P = await puente(); }
+  catch (e) { if (conRed()) { SIN_SESION = true; pintarPildora(); } throw e; }
+  const id = uid();
+  const texto = await new Promise((ok, ko) => {
+    const t = setTimeout(() => {
+      delete RESP[id];
+      if (PUENTE === P) { P.malas = (P.malas || 0) + 1; if (P.malas >= 2) tirarPuente(); }
+      ko(fallo('La Sede no contestó a tiempo', 'RED'));
+    }, tiempo || T.directo);
+    RESP[id] = { ok: ok, ko: ko, t: t };
+    try { P.w.postMessage({ sede: 'puente', id: id, f: f, a: a || [], op: op || '' }, P.o); }
+    catch (e) { clearTimeout(t); delete RESP[id]; tirarPuente(); ko(fallo('Sin conexión con la Sede', 'RED')); }
+  });
+  if (SIN_SESION) { SIN_SESION = false; pintarPildora(); }
   let j;
-  try { j = await res.json(); } catch (e) { throw fallo('La Sede contestó algo que no se entiende', 'RED'); }
+  try { j = JSON.parse(texto); } catch (e) { throw fallo('La Sede contestó algo que no se entiende', 'RED'); }
   if (j && typeof j.z === 'string') j = JSON.parse(await descomprimir(j.z));
-  if (j && j.ok === false && j.error === 'LLAVE') { SIN_EMPAREJAR = true; pintarPildora(); throw fallo('Este móvil ya no está emparejado con la Sede', 'LLAVE'); }
-  if (SIN_EMPAREJAR) { SIN_EMPAREJAR = false; pintarPildora(); }
   return j;
 }
 const ocupada = j => !!(j && j.ok === false && /^SEDE_OCUPADA/.test(String(j.error || '')));
 
-/* ───────── google.script.run, por la puerta ───────── */
+/* ───────── google.script.run, por el puente ───────── */
 function corredor(op) {
   return new Proxy({}, {
     get(_, nombre) {
@@ -143,11 +209,11 @@ function llamarServidor(nombre, args) {
 async function leer(accion, p) {
   const clave = 'l|' + accion + '|' + JSON.stringify(p);
   try {
-    const j = await peticion('api', [accion, p]);
+    const j = await peticion('api', [accion, p], '', T.leer);
     if (j && j.ok) { A.set(clave, { j: j, t: Date.now() }).catch(() => {}); if (COPIA) { COPIA = 0; pintarPildora(); } }
     return j;
   } catch (e) {
-    if (e.tipo === 'LLAVE') throw e;
+    if (e.tipo === 'CFG') throw e;
     // Con cambios por mandar, lo de este móvil es más nuevo que el día guardado: no se pisa
     if (PENDIENTES > 0 && /^(todo|rango)$/.test(accion)) throw fallo('Sin conexión: lo de este móvil es más nuevo que lo guardado', 'RED');
     const c = await A.get(clave).catch(() => null);
@@ -157,8 +223,8 @@ async function leer(accion, p) {
 }
 /** Lo que necesita a la Sede en directo (Gemini, subir archivos, crear eventos…): sin red, se dice. */
 async function directo(accion, p) {
-  try { return await peticion('api', [accion, p]); }
-  catch (e) { if (e.tipo === 'RED') throw fallo('Sin conexión: esto necesita internet. Vuelve a intentarlo cuando tengas red', 'RED'); throw e; }
+  try { return await peticion('api', [accion, p], '', T.directo); }
+  catch (e) { if (e.tipo === 'RED' || e.tipo === 'SESION') throw fallo(e.tipo === 'SESION' && conRed() ? 'No llego a la Sede: toca el aviso de arriba para ver qué hacer' : 'Sin conexión: esto necesita internet. Vuelve a intentarlo cuando tengas red', e.tipo); throw e; }
 }
 
 /* ───────── La bandeja de salida ───────── */
@@ -176,7 +242,7 @@ async function enviar(it) {
   EN_VUELO.add(it.id); if (!MANDANDO_DESDE) MANDANDO_DESDE = Date.now();
   pintarPildora();
   try {
-    const j = await peticion('api', [it.accion, it.p], it.id);
+    const j = await peticion('api', [it.accion, it.p], it.id, T.cola);
     if (ocupada(j)) { it.intentos = (it.intentos || 0) + 1; A.poner(it).catch(() => {}); return 'ocupada'; }
     await A.quitar(it.id).catch(() => {});
     PENDIENTES = Math.max(0, PENDIENTES - 1);
@@ -185,7 +251,7 @@ async function enviar(it) {
     else if (j && j.ok === false) avisar('No se pudo guardar algo que hiciste sin conexión: ' + (j.error || 'sin motivo'), true);
     return 'hecho';
   } catch (e) {
-    return e.tipo === 'LLAVE' ? 'llave' : 'red';
+    return 'red';
   } finally {
     EN_VUELO.delete(it.id); if (!EN_VUELO.size) MANDANDO_DESDE = 0;
     pintarPildora();
@@ -195,7 +261,6 @@ function programar() { clearTimeout(T_SYNC); T_SYNC = setTimeout(() => sincroniz
 /** Manda lo pendiente, en orden: si una no pasa, las de detrás esperan su turno. */
 async function sincronizar(aMano) {
   if (ENVIANDO || !CFG) return;
-  if (SIN_EMPAREJAR && !aMano) return;
   if (!conRed()) { if (aMano) avisar('Sin conexión: lo pendiente se mandará al volver la red'); pintarPildora(); return; }
   ENVIANDO = true; clearTimeout(T_SYNC);
   let corte = false;
@@ -212,7 +277,7 @@ async function sincronizar(aMano) {
     }
   } finally {
     ENVIANDO = false; pintarPildora();
-    if (corte || PENDIENTES) { if (!EN_VUELO.size || corte) programar(); if (aMano && corte) avisar(SIN_EMPAREJAR ? 'La Sede ya no reconoce este móvil' : 'No se pudo mandar todo: se reintenta solo', true); }
+    if (corte || PENDIENTES) { if (!EN_VUELO.size || corte) programar(); if (aMano && corte) avisar(SIN_SESION ? 'No llego a la Sede: toca el aviso de arriba para ver qué hacer' : 'No se pudo mandar todo: se reintenta solo', true); }
     else {
       ESPERA_SYNC = 4000;
       if (HUBO_ESPERA) { HUBO_ESPERA = false; setTimeout(refrescar, 400); }
@@ -224,7 +289,7 @@ function refrescar() { try { if (W.SEDE && W.SEDE.cargar) W.SEDE.cargar(true); }
 
 /* ───────── La interfaz de la Sede ───────── */
 async function bajarInterfaz() {
-  const j = await peticion('app.bundle', []);
+  const j = await peticion('app.bundle', [], '', T.interfaz);
   if (!j || !j.ok || !j.datos || !j.datos.html) throw fallo((j && j.error) || 'La Sede no mandó su interfaz', 'APP');
   const d = j.datos;
   const b = { html: d.html, sello: d.sello, etiqueta: d.etiqueta, diaEmpieza: d.diaEmpieza, lecturas: d.lecturas || [], cola: d.cola || [], guardada: Date.now() };
@@ -234,7 +299,7 @@ async function bajarInterfaz() {
 async function buscarVersion(aMano) {
   ULTIMA_MIRADA = Date.now();
   try {
-    const j = await peticion('app.version', []);
+    const j = await peticion('app.version', [], '', T.version);
     if (!(j && j.ok && j.datos)) { if (aMano) avisar((j && j.error) || 'La Sede no contestó', true); return; }
     const b = await A.get('interfaz').catch(() => null);
     if (b && j.datos.sello === b.sello) { if (aMano) avisar('Ya tienes la última versión de la Sede'); return; }
@@ -287,8 +352,8 @@ function pintarPildora() {
   const p = D.getElementById('app-pildora');
   if (!p) return;
   let t = '', c = '';
-  if (SIN_EMPAREJAR) { t = 'Este móvil ya no está emparejado · Toca para ver qué hacer'; c = 'mal'; }
-  else if (!conRed()) t = 'Sin conexión' + (PENDIENTES ? ' · ' + PENDIENTES + (PENDIENTES === 1 ? ' cambio guardado' : ' cambios guardados') + ' en el móvil' : COPIA ? ' · lo guardado a las ' + hora(COPIA) : '');
+  if (!conRed()) t = 'Sin conexión' + (PENDIENTES ? ' · ' + PENDIENTES + (PENDIENTES === 1 ? ' cambio guardado' : ' cambios guardados') + ' en el móvil' : COPIA ? ' · lo guardado a las ' + hora(COPIA) : '');
+  else if (SIN_SESION) { t = 'No llego a la Sede' + (PENDIENTES ? ' · ' + PENDIENTES + ' por mandar' : '') + ' · Toca para ver qué hacer'; c = 'mal'; }
   else if (PENDIENTES && EN_VUELO.size) {
     // «Mandando…» solo si tarda: lo normal es que se mande en un par de segundos sin decir nada
     if (Date.now() - MANDANDO_DESDE > 4000) t = 'Mandando ' + PENDIENTES + (PENDIENTES === 1 ? ' cambio' : ' cambios') + ' a la Sede…';
@@ -300,8 +365,9 @@ function pintarPildora() {
   p.textContent = t; p.className = c; p.hidden = !t;
 }
 function tocarPildora() {
-  if (SIN_EMPAREJAR) {
-    const html = '<h2>EMPAREJAR DE NUEVO</h2><div class="desglose" style="margin:8px 0">La Sede ya no reconoce la llave de este móvil (se quitó en Ajustes). Abre la Santa Sede en Chrome, ve a Ajustes › «La aplicación del móvil» y pulsa «Emparejar este aparato». Lo que tengas por mandar sigue guardado aquí y se mandará entonces.</div><div class="botones"><button class="boton sec" data-acc="cerrar">Entendido</button></div>';
+  if (SIN_SESION && conRed()) {
+    const html = '<h2>NO LLEGO A LA SEDE</h2><div class="desglose" style="margin:8px 0;line-height:1.5">' + AYUDA_SESION + ' Lo que tengas por mandar sigue guardado aquí y se manda solo en cuanto llegue.</div>' +
+      '<div class="botones"><button class="boton" data-acc="app-sede">Abrir la Sede en Chrome</button><button class="boton sec" data-acc="app-reintentar">Reintentar</button></div>';
     if (W.SEDE && W.SEDE.modal) W.SEDE.modal(html); return;
   }
   if (VERSION_NUEVA && !PENDIENTES) { location.reload(); return; }
@@ -363,6 +429,10 @@ function engancharAtras() {
 function despuesDeMontar() {
   const st = D.createElement('style'); st.id = 'app-estilo'; st.textContent = ESTILO_APP; D.head.appendChild(st);
   const p = D.createElement('div'); p.id = 'app-pildora'; p.hidden = true; p.setAttribute('role', 'status'); p.addEventListener('click', tocarPildora); D.body.appendChild(p);
+  if (W.SEDE && W.SEDE.acciones) Object.assign(W.SEDE.acciones, {
+    'app-sede': () => abrirSede(),
+    'app-reintentar': () => { if (W.SEDE.cerrarModal) W.SEDE.cerrarModal(); tirarPuente(); sincronizar(true); refrescar(); },
+  });
   colorBarra();
   new MutationObserver(colorBarra).observe(D.documentElement, { attributes: true, attributeFilter: ['class'] });
   new MutationObserver(colorBarra).observe(D.body, { attributes: true, attributeFilter: ['class'] });
@@ -400,52 +470,57 @@ function cascara(estado, texto, botones) {
   const b = D.getElementById('cascara-botones'); b.innerHTML = '';
   (botones || []).forEach(x => { const e = D.createElement('button'); e.textContent = x.texto; if (x.sec) e.className = 'sec'; e.onclick = x.fn; b.appendChild(e); });
 }
-function pantallaEmparejar() {
-  cascara('Este aparato aún no está emparejado con tu Sede.',
-    '<ol><li>Abre la Santa Sede en Chrome, como siempre.</li><li>Ve a Ajustes › «La aplicación del móvil» y pulsa «Emparejar este aparato».</li>' +
-    '<li>Se abrirá esta aplicación, ya emparejada. Para tenerla entre tus aplicaciones: el botón «Instalar» o el menú ⋮ de Chrome › «Instalar aplicación».</li></ol>',
+function pantallaSinSede() {
+  cascara('Esta aplicación aún no sabe dónde está tu Sede.',
+    '<ol><li>Abre la Santa Sede en Chrome, como siempre.</li><li>Ve a Ajustes › «La aplicación del móvil» y pulsa «Abrir la aplicación».</li>' +
+    '<li>Se abrirá esta aplicación con tu Sede dentro. Para tenerla entre tus aplicaciones: el aviso «Instalar la aplicación» o el menú ⋮ de Chrome › «Instalar aplicación».</li></ol>',
     PROMPT && !esApp() ? [{ texto: 'Instalar ya', fn: instalar }] : []);
 }
 function pantallaError(e) {
-  cascara('No he podido traer la Sede: ' + ((e && e.message) || e) + '.', conRed() ? '' : 'Este aparato está sin conexión. La primera vez hace falta internet; después, ya no.',
-    [{ texto: 'Reintentar', fn: () => location.reload() }]);
+  const sesion = e && e.tipo === 'SESION' && conRed();
+  cascara('No he podido traer la Sede: ' + ((e && e.message) || e) + '.', !conRed() ? 'Este aparato está sin conexión. La primera vez hace falta internet; después, ya no.' : sesion ? AYUDA_SESION : '',
+    [{ texto: 'Reintentar', fn: () => location.reload() }].concat(conRed() && CFG ? [{ texto: 'Abrir la Sede en Chrome', sec: true, fn: abrirSede }] : []));
 }
 
 /* ───────── Arranque ───────── */
 W.addEventListener('beforeinstallprompt', ev => {
   ev.preventDefault(); PROMPT = ev; pintarPildora();
-  if (!CFG && D.getElementById('cascara')) pantallaEmparejar();
+  if (!CFG && D.getElementById('cascara')) pantallaSinSede();
 });
 W.addEventListener('appinstalled', () => { PROMPT = null; pintarPildora(); avisar('Instalada: ya la tienes entre tus aplicaciones'); });
 async function arrancar() {
   if ('serviceWorker' in navigator && !W.__PRUEBA_APP__) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
-  const nuevo = emparejamientoDelEnlace();
-  if (nuevo) history.replaceState(null, '', location.pathname + location.search);   // la llave no se queda en la barra ni en el historial de la app
+  const nuevo = sedeDelEnlace();
+  if (/[#&]sede=/.test(location.hash || '')) history.replaceState(null, '', location.pathname + location.search);   // el enlace no se queda en la barra
   CFG = await A.get('cfg').catch(() => null);
-  if (nuevo && !(CFG && CFG.k === nuevo.k)) {
-    if (CFG && CFG.d && CFG.d !== nuevo.d && !W.confirm('Este aparato ya estaba emparejado como «' + (CFG.n || 'otro aparato') + '». ¿Lo empareja de nuevo como «' + (nuevo.n || 'este aparato') + '»?')) nuevo.k = '';
-    if (nuevo.k) { await A.set('cfg', nuevo).catch(() => {}); CFG = nuevo; SIN_EMPAREJAR = false; }
+  if (CFG && !URL_SEDE.test(String(CFG.u || ''))) CFG = null;
+  if (nuevo && !(CFG && CFG.u === nuevo.u)) {
+    // Otra Sede: solo con tu permiso, y sin dejarle nada de la anterior
+    if (!CFG || W.confirm('Esta aplicación ya estaba unida a tu Sede. ¿La une a la del enlace? Se borra todo lo guardado en este aparato.')) {
+      if (CFG) { await A.vaciar().catch(() => {}); try { localStorage.clear(); } catch (e) { /* nada */ } }
+      await A.set('cfg', nuevo).catch(() => {}); CFG = nuevo;
+    }
   }
-  if (!CFG) { pantallaEmparejar(); return; }
+  if (!CFG) { pantallaSinSede(); return; }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   let b = await A.get('interfaz').catch(() => null);
   if (!b) {
-    cascara(nuevo ? 'Emparejado con tu Sede. Preparando la Sede por primera vez…' : 'Preparando la Sede…');
+    cascara(nuevo ? 'Preparando tu Sede por primera vez…' : 'Preparando la Sede…');
     try { b = await bajarInterfaz(); } catch (e) { pantallaError(e); return; }
   }
   montar(b);
   PENDIENTES = (await A.salida().catch(() => [])).length;
   pintarPildora();
-  if (nuevo) setTimeout(() => avisar(esApp() ? 'Emparejado: la Sede ya está en tu aplicación' : 'Emparejado. Para tenerla como aplicación, toca «Instalar la aplicación» arriba (o menú ⋮ › «Instalar aplicación»)'), 1500);
+  if (nuevo) setTimeout(() => avisar(esApp() ? 'Lista: la Sede ya está en tu aplicación' : 'Lista. Para tenerla como aplicación, toca «Instalar la aplicación» arriba (o menú ⋮ › «Instalar aplicación»)'), 1500);
   setTimeout(() => { sincronizar(); buscarVersion(); }, 2500);
 }
 
 W.SEDE_APP = {
   cascara: CASCARA,
-  get nombre() { return (CFG && CFG.n) || ''; },
+  nombre: '',
   estado() {
     const b = [];
-    b.push(!conRed() ? 'Sin conexión.' : PENDIENTES ? PENDIENTES + (PENDIENTES === 1 ? ' cambio por mandar.' : ' cambios por mandar.') : 'Todo mandado a la Sede.');
+    b.push(!conRed() ? 'Sin conexión.' : SIN_SESION ? 'No llega a la Sede ahora mismo.' : PENDIENTES ? PENDIENTES + (PENDIENTES === 1 ? ' cambio por mandar.' : ' cambios por mandar.') : 'Todo mandado a la Sede.');
     if (VERSION_NUEVA) b.push('Hay una versión nueva lista: toca el aviso de arriba.');
     b.push('Cáscara ' + CASCARA + '.');
     return b.join(' ');
@@ -456,7 +531,7 @@ W.SEDE_APP = {
   instalar: instalar,
   _sinRed(v) { FORZAR_SIN_RED = !!v; pintarPildora(); if (!v) sincronizar(); },   // para probarla sin quitar la red
 };
-if (W.__PRUEBA_APP__) W.__APP_INTERNA__ = { arrancar, leer, encolar, sincronizar, enviar, emparejamientoDelEnlace, montar, llamarServidor,
-  estado: () => ({ CFG, PENDIENTES, COPIA, SIN_EMPAREJAR, VERSION_NUEVA, LECTURAS, COLA }), poner: o => { if ('CFG' in o) CFG = o.CFG; if ('LECTURAS' in o) LECTURAS = new Set(o.LECTURAS); if ('COLA' in o) COLA = new Set(o.COLA); } };
+if (W.__PRUEBA_APP__) W.__APP_INTERNA__ = { arrancar, leer, encolar, sincronizar, enviar, sedeDelEnlace, montar, llamarServidor, peticion, tirarPuente,
+  estado: () => ({ CFG, PENDIENTES, COPIA, SIN_SESION, VERSION_NUEVA, LECTURAS, COLA, PUENTE }), poner: o => { if ('CFG' in o) CFG = o.CFG; if ('LECTURAS' in o) LECTURAS = new Set(o.LECTURAS); if ('COLA' in o) COLA = new Set(o.COLA); } };
 else arrancar();
 })();

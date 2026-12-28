@@ -1,6 +1,6 @@
 /* ⚜ Santa Sede · el trabajador de la aplicación: guarda la cáscara para que abra sin conexión y las letras de la Sede.
    La interfaz y los datos no pasan por aquí: los guarda app.js en el almacén del móvil. Cambiar CASCARA hace que el móvil se traiga la nueva. */
-const CASCARA = 'cascara-2026-12-28-1';
+const CASCARA = 'cascara-2026-12-28-2';
 const LETRAS = 'letras-1';
 const ARCHIVOS = ['./', './index.html', './app.js', './manifest.webmanifest', './iconos/icono-192.png', './iconos/icono-512.png',
   './iconos/icono-enmascarable-192.png', './iconos/icono-enmascarable-512.png', './iconos/icono-180.png', './iconos/icono-32.png'];
